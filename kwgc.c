@@ -1974,14 +1974,14 @@ bool run_kwg(int argc, char **argv, ParsedTile words_parse(uint8_t *), ParsedTil
 
 bool run_klv(int argc, char **argv, ParsedTile tileset_parse(uint8_t *)) {
   static const struct option opts[] = {
-    { "klv", required_argument, NULL, 'k' },
+    { "klv-format", required_argument, NULL, 'k' },
     { "layout", required_argument, NULL, 'l' },
     { NULL, 0, NULL, 0 },
   };
   int klv = 0, layout = 0;
   for (int c; (c = getopt_long(argc, argv, "", opts, NULL)) != -1; ) {
     switch (c) {
-    case 'k': if (!pick("klv", optarg, (const char *const[]){ "2" }, 1, &klv)) return false; break;
+    case 'k': if (!pick("klv-format", optarg, (const char *const[]){ "2" }, 1, &klv)) return false; break;
     case 'l': if (!pick("layout", optarg, layout_names, 5, &layout)) return false; break;
     default: return false;
     }
@@ -2054,7 +2054,7 @@ void usage(FILE *f) {
     "    --reordered: a smaller graph: each node's children in whatever order shares the most\n"
     "      nodes, instead of in tile order (not for alphagrams)\n"
     "    --blanks: a word may hold ? (tile 0); the graph is then a dawg\n"
-    "  klv [--klv 2] [--layout L] LEAVES OUT\n"
+    "  klv [--klv-format 2] [--layout L] LEAVES OUT\n"
     "    generate a leave table from leave,value lines\n"
     "  read-kwg [--graph dawg|gaddag] [--kbwg] [--blanks] KWG OUT\n"
     "    read a word graph's words, on a little-endian system\n"
