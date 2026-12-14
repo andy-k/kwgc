@@ -1652,11 +1652,11 @@ cleanup:
   return !errored;
 }
 
-// --tiles: an alphabet wolges bundles, by the name its buildlex takes, or an
-// alphabet file read as buildlex reads one (alphabet.rs new_static_from_text):
-// UTF-8 text, a tile a line -- label, blank label, count (0 to 255), score
-// (-32 to 32), vowel (0 or 1), the number of alias labels and those, the
-// number of alias blank labels and those; 1 to 64 tiles
+// --tiles: an alphabet wolges bundles, by the name its buildlex takes; or
+// --tiles-file: an alphabet file read as buildlex reads one (alphabet.rs
+// new_static_from_text): UTF-8 text, a tile a line -- label, blank label,
+// count (0 to 255), score (-32 to 32), vowel (0 or 1), the number of alias
+// labels and those, the number of alias blank labels and those; 1 to 64 tiles
 
 bool tiles_by_name(const char *name, Tile **tileset, size_t *tileset_len, ParsedTile (**tileset_parse)(uint8_t *)) {
   const struct {
@@ -1691,6 +1691,9 @@ bool tiles_by_name(const char *name, Tile **tileset, size_t *tileset_len, Parsed
       return true;
     }
   }
+  fprintf(stderr, "\"%s\" is not bundled tiles:", name);
+  for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i) fprintf(stderr, "%s %s", i ? "," : "", named[i].name);
+  fputc('\n', stderr);
   return false;
 }
 
@@ -1807,11 +1810,11 @@ bool tiles_from_file(const char *path, Tile **tileset, size_t *tileset_len) {
   size_t len;
   uint8_t *text = read_all(path, &len, 0);
   if (!text) {
-    fprintf(stderr, "\"%s\" is not bundled tiles or a readable file\n", path);
+    fprintf(stderr, "\"%s\" is not a readable file\n", path);
     return false;
   }
   if (!is_utf8(text, len)) {
-    fprintf(stderr, "\"%s\" is not bundled tiles or a readable file: not UTF-8\n", path);
+    fprintf(stderr, "\"%s\" is not a readable file: not UTF-8\n", path);
     return false;
   }
   FileEntry *entries = NULL;
@@ -1881,7 +1884,7 @@ bool tiles_from_file(const char *path, Tile **tileset, size_t *tileset_len) {
     return false;
   }
   if (num_tiles < 1 || num_tiles > 64) {
-    fprintf(stderr, "%s: an alphabet has from 1 to 64 tiles\n", path);
+    fprintf(stderr, "%s: a tiles file has from 1 to 64 tiles\n", path);
     return false;
   }
   Tile *out = malloc_or_die(num_tiles * sizeof(Tile));
@@ -2036,14 +2039,15 @@ bool run_read_klv(int argc, char **argv, Tile tileset[static 1], size_t tileset_
 
 void usage(FILE *f) {
   fputs(
-    "usage: kwgc [--tiles NAME|FILE] <task> ...\n"
+    "usage: kwgc [--tiles NAME | --tiles-file FILE] <task> ...\n"
     "build word graphs and leave tables\n"
     "\n"
-    "  --tiles NAME|FILE  bundled tiles or an alphabet file [default: english]:\n"
+    "  --tiles NAME       bundled tiles [default: english]:\n"
     "                     catalan, decimal, dutch, english, french, german, hex,\n"
     "                     hong-kong-english, italian, norwegian, polish, slovene,\n"
     "                     spanish, super-catalan, super-english, super-german,\n"
     "                     swedish\n"
+    "  --tiles-file FILE  a tiles file instead\n"
     "\n"
     "  kwg [--graph gaddawg|dawg] [--words plain|alphagrams] [--layout L] [--reordered] [--kbwg] [--blanks] WORDS OUT\n"
     "    generate a word graph from a word list [default: gaddawg; dawg for --words alphagrams or --blanks]\n"
@@ -2067,13 +2071,16 @@ int main(int argc, char **argv) {
   struct timeval tv_start = now();
   static const struct option opts[] = {
     { "tiles", required_argument, NULL, 't' },
+    { "tiles-file", required_argument, NULL, 'f' },
     { "help", no_argument, NULL, 'h' },
     { NULL, 0, NULL, 0 },
   };
-  const char *tiles = "english";
+  const char *tiles = NULL, *tiles_file = NULL;
   for (int c; (c = getopt_long(argc, argv, "+h", opts, NULL)) != -1; ) {
     if (c == 't') {
       tiles = optarg;
+    } else if (c == 'f') {
+      tiles_file = optarg;
     } else if (c == 'h') {
       usage(stdout);
       return 0;
@@ -2086,16 +2093,21 @@ int main(int argc, char **argv) {
     usage(stderr);
     return 2;
   }
+  if (tiles && tiles_file) {
+    fputs("--tiles and --tiles-file cannot both be given\n", stderr);
+    return 2;
+  }
   Tile *tileset;
   size_t tileset_len;
   ParsedTile (*words_parse)(uint8_t *);
   ParsedTile (*racks_parse)(uint8_t *);
-  if (tiles_by_name(tiles, &tileset, &tileset_len, &words_parse)) {
-    racks_parse = words_parse;
-  } else {
-    if (!tiles_from_file(tiles, &tileset, &tileset_len)) return 1;
+  if (tiles_file) {
+    if (!tiles_from_file(tiles_file, &tileset, &tileset_len)) return 1;
     words_parse = file_words_parse;
     racks_parse = file_racks_parse;
+  } else {
+    if (!tiles_by_name(tiles ? tiles : "english", &tileset, &tileset_len, &words_parse)) return 1;
+    racks_parse = words_parse;
   }
   const char *task = argv[optind];
   int task_argc = argc - optind;
