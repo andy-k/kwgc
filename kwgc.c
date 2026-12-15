@@ -2039,10 +2039,10 @@ bool run_read_klv(int argc, char **argv, Tile tileset[static 1], size_t tileset_
 
 void usage(FILE *f) {
   fputs(
-    "usage: kwgc [--tiles NAME | --tiles-file FILE] <task> ...\n"
+    "usage: kwgc (--tiles NAME | --tiles-file FILE) <task> ...\n"
     "build word graphs and leave tables\n"
     "\n"
-    "  --tiles NAME       bundled tiles [default: english]:\n"
+    "  --tiles NAME       bundled tiles:\n"
     "                     catalan, decimal, dutch, english, french, german, hex,\n"
     "                     hong-kong-english, italian, norwegian, polish, slovene,\n"
     "                     spanish, super-catalan, super-english, super-german,\n"
@@ -2093,8 +2093,8 @@ int main(int argc, char **argv) {
     usage(stderr);
     return 2;
   }
-  if (tiles && tiles_file) {
-    fputs("--tiles and --tiles-file cannot both be given\n", stderr);
+  if (!tiles == !tiles_file) {
+    usage(stderr);
     return 2;
   }
   Tile *tileset;
@@ -2106,7 +2106,7 @@ int main(int argc, char **argv) {
     words_parse = file_words_parse;
     racks_parse = file_racks_parse;
   } else {
-    if (!tiles_by_name(tiles ? tiles : "english", &tileset, &tileset_len, &words_parse)) return 1;
+    if (!tiles_by_name(tiles, &tileset, &tileset_len, &words_parse)) return 1;
     racks_parse = words_parse;
   }
   const char *task = argv[optind];
