@@ -69,6 +69,7 @@ int main(int argc, char **argv) {
   goto cleanup;
 errored: errored = true;
 cleanup:
+  if (fflush(stdout) || ferror(stdout)) { perror("the output is not whole"); errored = true; }
   if (defer_munmap) { if (munmap(nodes, file_size)) { perror("munmap"); errored = true; } }
   if (defer_fclose) { if (fclose(f)) { perror("fclose"); errored = true; } }
   return errored;
