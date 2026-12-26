@@ -427,6 +427,18 @@ static inline uint32_t kwgc_state_maker_make_dawg(KwgcStateMaker self[static 1],
   return ret;
 }
 
+// a list whose nodes' arcs are being placed: its head, the node it is at, and
+// where the list goes
+typedef struct {
+  uint32_t head, at, place;
+} KwgcOpenList;
+
+#define VEC_ELT_NAME KwgcOpenList
+#define VEC_ELT_T KwgcOpenList
+#include "generic_vec.c"
+#undef VEC_ELT_T
+#undef VEC_ELT_NAME
+
 typedef struct {
   KwgcState *states;
   uint32_t states_len;
@@ -434,76 +446,77 @@ typedef struct {
   uint32_t *to_end_lens; // using uint8_t costs runtime.
   uint32_t *destination;
   uint32_t num_written;
+  VecKwgcOpenList open; // the lists begun, however long the words
 } KwgcStatesDefragger;
 
-void kwgc_states_defragger_defrag_legacy(KwgcStatesDefragger self[static 1], uint32_t p) {
-  p = self->head_indexes[p];
-  uint32_t *dp = self->destination + p;
-  if (*dp) return;
-  uint32_t num = self->to_end_lens[p];
-  // temp value to break self-cycles.
-  *dp = (uint32_t)~0;
-  uint32_t write_p = p;
-  while (true) {
-    uint32_t a = self->states[p].arc_index;
-    if (a) kwgc_states_defragger_defrag_legacy(self, a);
-    p = self->states[p].next_index;
-    if (!p) break;
+// the next arc of the innermost list begun, or 0 once it has no more
+static inline uint32_t kwgc_states_defragger_next_arc(KwgcStatesDefragger self[static 1]) {
+  KwgcOpenList *list = &self->open.ptr[self->open.len - 1];
+  while (list->at) {
+    KwgcState *state = &self->states[list->at];
+    list->at = state->next_index;
+    if (state->arc_index) return state->arc_index;
   }
-  uint32_t initial_num_written = self->num_written;
-  *dp = 0;
+  return 0;
+}
+
+// the innermost list ends, its nodes at place on
+static inline void kwgc_states_defragger_close(KwgcStatesDefragger self[static 1], uint32_t place) {
+  uint32_t write_p = self->open.ptr[--self->open.len].head;
+  uint32_t num = self->to_end_lens[write_p];
+  self->destination[write_p] = 0;
   for (uint32_t ofs = 0; ofs < num; ++ofs) {
     // prefer earlier index, so dawg part does not point to gaddag part.
-    dp = self->destination + write_p;
+    uint32_t *dp = self->destination + write_p;
     if (*dp) break;
-    *dp = initial_num_written + ofs;
+    *dp = place + ofs;
     write_p = self->states[write_p].next_index;
   }
-  // Always += num even if some nodes are necessarily duplicated due to sharing by different prev_nodes.
-  self->num_written += num;
+}
+
+void kwgc_states_defragger_defrag_legacy(KwgcStatesDefragger self[static 1], uint32_t p) {
+  do {
+    p = self->head_indexes[p];
+    if (!self->destination[p]) {
+      // temp value to break self-cycles.
+      self->destination[p] = (uint32_t)~0;
+      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = 0 });
+    }
+    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) {
+      // Always += num even if some nodes are necessarily duplicated due to sharing by different prev_nodes.
+      uint32_t num = self->to_end_lens[self->open.ptr[self->open.len - 1].head];
+      kwgc_states_defragger_close(self, self->num_written);
+      self->num_written += num;
+    }
+  } while (self->open.len);
 }
 
 void kwgc_states_defragger_defrag_magpie(KwgcStatesDefragger self[static 1], uint32_t p) {
-  uint32_t *dp = self->destination + p;
-  if (*dp) return;
-  *dp = self->num_written;
-  // non-legacy mode reserves the space first.
-  uint32_t num = self->to_end_lens[p];
-  self->num_written += num;
-  while (true) {
-    uint32_t a = self->states[p].arc_index;
-    if (a) kwgc_states_defragger_defrag_magpie(self, a);
-    p = self->states[p].next_index;
-    if (!p) break;
-  }
+  do {
+    if (!self->destination[p]) {
+      self->destination[p] = self->num_written;
+      // non-legacy mode reserves the space first.
+      self->num_written += self->to_end_lens[p];
+      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = 0 });
+    }
+    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) --self->open.len;
+  } while (self->open.len);
 }
 
 void kwgc_states_defragger_defrag_magpie_merged(KwgcStatesDefragger self[static 1], uint32_t p) {
-  p = self->head_indexes[p];
-  uint32_t *dp = self->destination + p;
-  if (*dp) return;
-  uint32_t initial_num_written = self->num_written;
-  // temp value to break self-cycles.
-  *dp = (uint32_t)~0;
-  // non-legacy mode reserves the space first.
-  uint32_t num = self->to_end_lens[p];
-  self->num_written += num;
-  uint32_t write_p = p;
-  while (true) {
-    uint32_t a = self->states[p].arc_index;
-    if (a) kwgc_states_defragger_defrag_magpie_merged(self, a);
-    p = self->states[p].next_index;
-    if (!p) break;
-  }
-  *dp = 0;
-  for (uint32_t ofs = 0; ofs < num; ++ofs) {
-    // prefer earlier index, so dawg part does not point to gaddag part.
-    dp = self->destination + write_p;
-    if (*dp) break;
-    *dp = initial_num_written + ofs;
-    write_p = self->states[write_p].next_index;
-  }
-  // non-legacy mode already reserves the space.
+  do {
+    p = self->head_indexes[p];
+    if (!self->destination[p]) {
+      // temp value to break self-cycles.
+      self->destination[p] = (uint32_t)~0;
+      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = self->num_written });
+      // non-legacy mode reserves the space first.
+      self->num_written += self->to_end_lens[p];
+    }
+    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) {
+      kwgc_states_defragger_close(self, self->open.ptr[self->open.len - 1].place);
+    }
+  } while (self->open.len);
 }
 
 // Each block has 16 entries (hardcoded).
@@ -515,15 +528,8 @@ typedef struct {
   VecU32 blocks_with_len[16];
 } KwgcStatesDefraggerExperimentalParams;
 
-static inline void kwgc_states_defragger_defrag_cache_friendly(KwgcStatesDefragger self[static 1], KwgcStatesDefraggerExperimentalParams params[static 1], uint32_t p) {
-  p = self->head_indexes[p];
-  uint32_t *dp = self->destination + p;
-  if (*dp) return;
-  // temp value to break self-cycles.
-  *dp = (uint32_t)~0;
-  // non-legacy mode reserves the space first.
-  uint32_t num = self->to_end_lens[p];
-  // choose a cache-friendly page to place these.
+// a cache-friendly page to place num nodes in
+static inline uint32_t kwgc_states_defragger_page(KwgcStatesDefraggerExperimentalParams params[static 1], uint32_t num) {
   uint32_t num_blocks = params->block_len.len;
   uint32_t initial_num_written = 0;
   if (num > 16) {
@@ -572,22 +578,23 @@ static inline void kwgc_states_defragger_defrag_cache_friendly(KwgcStatesDefragg
       }
     }
   }
-  uint32_t write_p = p;
-  while (true) {
-    uint32_t a = self->states[p].arc_index;
-    if (a) kwgc_states_defragger_defrag_cache_friendly(self, params, a);
-    p = self->states[p].next_index;
-    if (!p) break;
-  }
-  *dp = 0;
-  for (uint32_t ofs = 0; ofs < num; ++ofs) {
-    // prefer earlier index, so dawg part does not point to gaddag part.
-    dp = self->destination + write_p;
-    if (*dp) break;
-    *dp = initial_num_written + ofs;
-    write_p = self->states[write_p].next_index;
-  }
-  // non-legacy mode already reserves the space.
+  return initial_num_written;
+}
+
+static inline void kwgc_states_defragger_defrag_cache_friendly(KwgcStatesDefragger self[static 1], KwgcStatesDefraggerExperimentalParams params[static 1], uint32_t p) {
+  do {
+    p = self->head_indexes[p];
+    if (!self->destination[p]) {
+      // temp value to break self-cycles.
+      self->destination[p] = (uint32_t)~0;
+      // non-legacy mode reserves the space first.
+      uint32_t place = kwgc_states_defragger_page(params, self->to_end_lens[p]);
+      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = place });
+    }
+    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) {
+      kwgc_states_defragger_close(self, self->open.ptr[self->open.len - 1].place);
+    }
+  } while (self->open.len);
 }
 
 // into idxs: every state but the sink, those used_in_dawg (if not NULL) says
@@ -720,6 +727,18 @@ static bool kwgc_is_sublist(KwgcState *states, uint32_t a, uint32_t b) {
   return true;
 }
 
+// a list to place at another's tail: the next of its postings to try, and the
+// list whose tail it waits on
+typedef struct {
+  uint32_t list, next_posting, host;
+} KwgcAbsorbing;
+
+#define VEC_ELT_NAME KwgcAbsorbing
+#define VEC_ELT_T KwgcAbsorbing
+#include "generic_vec.c"
+#undef VEC_ELT_T
+#undef VEC_ELT_NAME
+
 typedef struct {
   KwgcState *states;
   uint32_t *movable;
@@ -729,24 +748,38 @@ typedef struct {
   uint32_t *rarest_entries;
   uint32_t *tried; // stamped with the list being placed
   uint32_t stamp;
+  VecKwgcAbsorbing path;
 } KwgcAbsorber;
 
-static bool kwgc_absorb(KwgcAbsorber self[static 1], uint32_t tails[static 1], uint32_t i) {
-  uint32_t head = self->movable[i];
-  uint32_t len = self->to_end_lens[head];
-  uint32_t rarest_entry = self->rarest_entries[i];
-  for (uint32_t k = self->postings_starts[rarest_entry]; k < self->postings_starts[rarest_entry + 1]; ++k) {
-    uint32_t j = self->postings[k];
-    if (j == i || self->tried[j] == self->stamp) continue;
-    uint32_t host = self->movable[j];
-    if (self->to_end_lens[host] <= len || !kwgc_is_sublist(self->states, head, host)) continue;
-    self->tried[j] = self->stamp;
-    if (tails[j] == (uint32_t)~0 || kwgc_absorb(self, tails, tails[j])) {
-      tails[j] = i;
-      return true;
+static void kwgc_absorb(KwgcAbsorber self[static 1], uint32_t tails[static 1], uint32_t i) {
+  self->path.len = 0;
+  while (true) {
+    vecKwgcAbsorbing_push(&self->path, &(KwgcAbsorbing){ .list = i, .next_posting = self->postings_starts[self->rarest_entries[i]], .host = (uint32_t)~0 });
+    KwgcAbsorbing *top;
+    while (true) {
+      top = &self->path.ptr[self->path.len - 1];
+      uint32_t head = self->movable[top->list];
+      uint32_t len = self->to_end_lens[head];
+      uint32_t postings_end = self->postings_starts[self->rarest_entries[top->list] + 1];
+      bool found = false;
+      while (!found && top->next_posting < postings_end) {
+        uint32_t j = self->postings[top->next_posting++];
+        if (j == top->list || self->tried[j] == self->stamp) continue;
+        uint32_t host = self->movable[j];
+        if (self->to_end_lens[host] <= len || !kwgc_is_sublist(self->states, head, host)) continue;
+        self->tried[j] = self->stamp;
+        top->host = j;
+        found = true;
+      }
+      if (found) break;
+      if (!--self->path.len) return;
+    }
+    i = tails[top->host];
+    if (i == (uint32_t)~0) {
+      for (size_t k = 0; k < self->path.len; ++k) tails[self->path.ptr[k].host] = self->path.ptr[k].list;
+      return;
     }
   }
-  return false;
 }
 
 // an entry is a node's tile, accepts and arc, keyed as a state with no next
@@ -891,11 +924,13 @@ static void kwgc_reorder_states(KwgcStateMaker state_maker[static 1], bool is_ga
       .rarest_entries = rarest_entries,
       .tried = tried,
       .stamp = 0,
+      .path = vecKwgcAbsorbing_new(),
     };
   for (uint32_t k = 0; k < num_movable; ++k) {
     absorber.stamp = by_len[k];
     kwgc_absorb(&absorber, tails, by_len[k]);
   }
+  vecKwgcAbsorbing_free(&absorber.path);
 
   uint32_t *order_starts = malloc_or_die(states_len * sizeof(uint32_t)); // 0 = keep the order it has.
   memset(order_starts, 0, states_len * sizeof(uint32_t));
@@ -1156,6 +1191,7 @@ static void xwgc_build(VecU32 *ret, Wordlist sorted_machine_words[static 1], boo
       .to_end_lens = to_end_lens,
       .destination = destination,
       .num_written = is_gaddag ? 2 : 1,
+      .open = vecKwgcOpenList_new(),
     };
   destination[0] = (uint32_t)~0; // useful for empty lexicon.
   switch (build_layout) {
@@ -1178,6 +1214,7 @@ static void xwgc_build(VecU32 *ret, Wordlist sorted_machine_words[static 1], boo
       kwgc_states_defragger_build_wolges(&states_defragger, num_ways, is_gaddag, dawg_start_state);
       break;
   }
+  vecKwgcOpenList_free(&states_defragger.open);
   destination[0] = 0; // useful for empty lexicon.
   if (states_defragger.num_written > max_nodes) {
     fprintf(stderr, "this format cannot have %u nodes\n", states_defragger.num_written);
