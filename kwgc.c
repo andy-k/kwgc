@@ -1835,7 +1835,8 @@ typedef struct {
 
 // as buildlex's readers: a word takes every tile but 0 by its labels, its
 // blank labels and their aliases; a leave also takes tile 0 by its label and
-// that label's aliases (alphabet.rs new_for_words, new_for_racks)
+// that label's aliases, and no blank label that begins with one of those
+// (alphabet.rs new_for_words, new_for_racks)
 FileReader file_words, file_racks; // global: a tileset's parse takes only the text
 
 static void file_reader_push(FileReader *r, const char *label, size_t index) {
@@ -1886,6 +1887,14 @@ typedef struct {
   size_t tile;
   LabelKind kind;
 } FileEntry;
+
+static bool begins_with_tile_0(const FileEntry entries[], size_t num_entries, const char *s) {
+  for (size_t i = 0; i < num_entries && !entries[i].tile; ++i) {
+    if (entries[i].kind != Label_Main && entries[i].kind != Label_Alias) continue;
+    if (!strncmp(s, entries[i].s, strlen(entries[i].s))) return true;
+  }
+  return false;
+}
 
 bool tiles_from_file(const char *path, Tile **tileset, size_t *tileset_len) {
   size_t len;
@@ -1973,7 +1982,8 @@ bool tiles_from_file(const char *path, Tile **tileset, size_t *tileset_len) {
     FileEntry *e = &entries[i];
     if (e->kind == Label_Main) out[e->tile].label = e->s;
     if (e->kind == Label_Blank) out[e->tile].blank_label = e->s;
-    if (e->tile > 0 || e->kind == Label_Main || e->kind == Label_Alias) file_reader_push(&file_racks, e->s, e->tile);
+    bool is_blank = e->kind == Label_Blank || e->kind == Label_BlankAlias;
+    if (!is_blank || (e->tile > 0 && !begins_with_tile_0(entries, num_entries, e->s))) file_reader_push(&file_racks, e->s, e->tile);
     if (e->tile > 0) file_reader_push(&file_words, e->s, e->tile);
   }
   file_reader_index(&file_words);
