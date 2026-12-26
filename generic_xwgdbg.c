@@ -27,7 +27,7 @@
 #undef XWG_NAME
 #undef XWG_NODE_T
 
-static void dump(XWGDBG_NODE_T *nodes, VecByte *buf, uint32_t p) {
+static void dump(XWGDBG_NODE_T *nodes, const uint32_t word_counts[static 1], VecByte *buf, uint32_t p) {
   VecU32 nexts = vecU32_new(); // by length of the word, the next node to take
   vecU32_push(&nexts, &p);
   while (nexts.len) {
@@ -42,7 +42,7 @@ static void dump(XWGDBG_NODE_T *nodes, VecByte *buf, uint32_t p) {
     buf->ptr[l] = nodes[p].c | 0x40; // english only.
     if (nodes[p].d) printf("%.*s\n", (int)(l + 1), (char *)buf->ptr);
     uint32_t arc = nodes[p].p;
-    if (arc) vecU32_push(&nexts, &arc);
+    if (arc && word_counts[arc]) vecU32_push(&nexts, &arc);
   }
   vecU32_free(&nexts);
 }
@@ -62,9 +62,11 @@ int main(int argc, char **argv) {
   if ((file_size & 3) != 0 || !((size_t)dawgroot < (file_size >> 2))) { fputs("unexpected file size\n", stderr); goto errored; }
   XWGDBG_NODE_T *nodes = mmap(NULL, file_size, PROT_READ, MAP_SHARED, fileno(f), 0); if (nodes == MAP_FAILED) { perror("mmap"); goto errored; } defer_munmap = true;
   defer_fclose = false; if (fclose(f)) { perror("fclose"); goto errored; }
-  if (!check_dbg(nodes, file_size, NULL)) goto errored;
+  uint32_t *word_counts;
+  if (!check_dbg(nodes, file_size, &word_counts)) goto errored;
   VecByte buf = vecByte_new();
-  dump(nodes, &buf, nodes[dawgroot].p);
+  dump(nodes, word_counts, &buf, nodes[dawgroot].p);
+  free(word_counts);
   vecByte_free(&buf);
   goto cleanup;
 errored: errored = true;

@@ -53,8 +53,8 @@ static bool XWG_COUNT_WORDS_AT(XWG_NODE_T *nodes, uint32_t word_counts[static 1]
 // a word graph as wolges loads one before read reads it (kwg.rs
 // from_bytes_alloc, count_words_alloc): whole nodes, at least one; every arc
 // inside; the last node ends its run; no walk loops. its word counts go to
-// *counts if counts is not NULL, for the caller to free.
-static bool XWG_CHECK(XWG_NODE_T *nodes, size_t file_size, uint32_t **counts) {
+// *counts, for the caller to free.
+static bool XWG_CHECK(XWG_NODE_T *nodes, size_t file_size, uint32_t *counts[static 1]) {
   if (!file_size || file_size % sizeof(XWG_NODE_T)) {
     fprintf(stderr, "a word graph of %zu bytes is not whole nodes\n", file_size);
     return false;
@@ -81,7 +81,7 @@ static bool XWG_CHECK(XWG_NODE_T *nodes, size_t file_size, uint32_t **counts) {
   for (size_t p = 0; p < num_nodes; ++p) {
     if (word_counts[p] == XWG_NO_WORDS) word_counts[p] = 0;
   }
-  if (ok && counts) {
+  if (ok) {
     *counts = word_counts;
   } else {
     free(word_counts);

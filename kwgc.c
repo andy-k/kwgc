@@ -1619,7 +1619,7 @@ typedef struct { uint8_t c : 6; bool e : 1, d : 1; uint32_t p : 24; } KbwgNode; 
 #undef XWG_NAME
 #undef XWG_NODE_T
 
-void dump_klv2(KwgNode *kwg, VecChar *word, uint32_t root_p, Tile tileset[static 1], float **klv_ptr) {
+void dump_klv2(KwgNode *kwg, const uint32_t word_counts[static 1], VecChar *word, uint32_t root_p, Tile tileset[static 1], float **klv_ptr) {
   VecDumpList lists = vecDumpList_new(); // those the word is inside
   vecDumpList_push(&lists, &(DumpList){ .p = root_p, .prev_tile = -1, .word_len = word->len });
   while (lists.len) {
@@ -1650,7 +1650,7 @@ void dump_klv2(KwgNode *kwg, VecChar *word, uint32_t root_p, Tile tileset[static
           precision_le(14, precision_le(13, 13, 14), precision_le(15, 15, 16))));
       printf("%.*s,%.*f\n", (int)len, word->ptr, precision, *(*klv_ptr)++);
     }
-    if (kwg[p].p) vecDumpList_push(&lists, &(DumpList){ .p = kwg[p].p, .prev_tile = -1, .word_len = len });
+    if (kwg[p].p && word_counts[kwg[p].p]) vecDumpList_push(&lists, &(DumpList){ .p = kwg[p].p, .prev_tile = -1, .word_len = len });
   }
   vecDumpList_free(&lists);
 }
@@ -1658,6 +1658,7 @@ void dump_klv2(KwgNode *kwg, VecChar *word, uint32_t root_p, Tile tileset[static
 bool do_read_klv(const char *in, Tile tileset[static 1], size_t tileset_len) {
   bool errored = false;
   bool defer_free_file_content = false;
+  bool defer_free_word_counts = false;
   bool defer_free_klv1_values = false;
   bool defer_free_word = false;
   size_t file_size;
@@ -1689,8 +1690,8 @@ bool do_read_klv(const char *in, Tile tileset[static 1], size_t tileset_len) {
   }
   uint32_t *word_counts;
   if (!check_kwg(kwg, kwg_len, &word_counts)) goto errored;
+  defer_free_word_counts = true;
   uint32_t num_words = kwg[0].p ? word_counts[kwg[0].p] : 0;
-  free(word_counts);
   if (num_words != num_leaves) {
     fprintf(stderr, "klv has %u leave values for %u leaves\n", num_leaves, num_words);
     goto errored;
@@ -1723,12 +1724,13 @@ bool do_read_klv(const char *in, Tile tileset[static 1], size_t tileset_len) {
     klv_values = klv1_values;
   }
   VecChar word = vecChar_new(); defer_free_word = true;
-  dump_klv2(kwg, &word, kwg[0].p, tileset, &klv_values);
+  dump_klv2(kwg, word_counts, &word, kwg[0].p, tileset, &klv_values);
   goto cleanup;
 errored: errored = true;
 cleanup:
   if (defer_free_word) vecChar_free(&word);
   if (defer_free_klv1_values) free(klv1_values);
+  if (defer_free_word_counts) free(word_counts);
   if (defer_free_file_content) free(file_content);
   return !errored;
 }

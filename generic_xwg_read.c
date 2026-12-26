@@ -17,8 +17,8 @@
 // tile 0 is written zero_label: under the gaddag's root it is the turnaround,
 // "@" as read writes it; under the dawg's root it is the blank, by its label.
 // a list is taken in tile order, as read takes it, whatever order a reordered
-// graph holds it in
-void XWG_DUMP(XWG_NODE_T *nodes, VecChar *word, uint32_t root_p, Tile tileset[static 1], const char *zero_label) {
+// graph holds it in, and one of no words by word_counts is skipped
+void XWG_DUMP(XWG_NODE_T *nodes, const uint32_t word_counts[static 1], VecChar *word, uint32_t root_p, Tile tileset[static 1], const char *zero_label) {
   VecDumpList lists = vecDumpList_new(); // those the word is inside
   if (root_p) vecDumpList_push(&lists, &(DumpList){ .p = root_p, .prev_tile = -1, .word_len = word->len });
   while (lists.len) {
@@ -42,7 +42,7 @@ void XWG_DUMP(XWG_NODE_T *nodes, VecChar *word, uint32_t root_p, Tile tileset[st
     memcpy(word->ptr + word->len, label, label_len);
     word->len = len;
     if (nodes[p].d) printf("%.*s\n", (int)len, word->ptr);
-    if (nodes[p].p) vecDumpList_push(&lists, &(DumpList){ .p = nodes[p].p, .prev_tile = -1, .word_len = len });
+    if (nodes[p].p && word_counts[nodes[p].p]) vecDumpList_push(&lists, &(DumpList){ .p = nodes[p].p, .prev_tile = -1, .word_len = len });
   }
   vecDumpList_free(&lists);
 }
@@ -70,13 +70,16 @@ static bool XWG_HOLDS_TILE_0(XWG_NODE_T *nodes, uint32_t p, bool seen[static 1])
 bool XWG_DO_LANG(const char *in, Tile tileset[static 1], size_t tileset_len, ptrdiff_t root, bool blanks) {
   bool errored = false;
   bool defer_free_file_content = false;
+  bool defer_free_word_counts = false;
   bool defer_free_seen = false;
   bool defer_free_word = false;
   size_t file_size;
   uint8_t *file_content = read_all(in, &file_size, 0); if (!file_content) goto errored; defer_free_file_content = true;
   if (is_big_endian()) swap_bytes_32(file_content, file_size);
   XWG_NODE_T *nodes = (XWG_NODE_T *)file_content;
-  if (!XWG_CHECK(nodes, file_size, NULL)) goto errored;
+  uint32_t *word_counts;
+  if (!XWG_CHECK(nodes, file_size, &word_counts)) goto errored;
+  defer_free_word_counts = true;
   size_t num_nodes = file_size / sizeof(XWG_NODE_T);
   // a tile past these tiles has no label to write
   for (size_t i = 0; i < num_nodes; ++i) {
@@ -103,12 +106,13 @@ bool XWG_DO_LANG(const char *in, Tile tileset[static 1], size_t tileset_len, ptr
     }
   }
   VecChar word = vecChar_new(); defer_free_word = true;
-  XWG_DUMP(nodes, &word, nodes[root].p, tileset, root ? "@" : tileset[0].label);
+  XWG_DUMP(nodes, word_counts, &word, nodes[root].p, tileset, root ? "@" : tileset[0].label);
   goto cleanup;
 errored: errored = true;
 cleanup:
   if (defer_free_word) vecChar_free(&word);
   if (defer_free_seen) free(seen);
+  if (defer_free_word_counts) free(word_counts);
   if (defer_free_file_content) free(file_content);
   return !errored;
 }
