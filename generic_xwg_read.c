@@ -18,39 +18,53 @@
 // "@" as read writes it; under the dawg's root it is the blank, by its label.
 // a list is taken in tile order, as read takes it, whatever order a reordered
 // graph holds it in
-void XWG_DUMP(XWG_NODE_T *nodes, VecChar *word, uint32_t first_p, Tile tileset[static 1], const char *zero_label) {
-  if (!first_p) return;
-  size_t orig_len = word->len;
-  for (int prev_tile = -1; ; ) {
+void XWG_DUMP(XWG_NODE_T *nodes, VecChar *word, uint32_t root_p, Tile tileset[static 1], const char *zero_label) {
+  VecDumpList lists = vecDumpList_new(); // those the word is inside
+  if (root_p) vecDumpList_push(&lists, &(DumpList){ .p = root_p, .prev_tile = -1, .word_len = word->len });
+  while (lists.len) {
+    DumpList *list = &lists.ptr[lists.len - 1];
+    word->len = list->word_len;
     uint32_t p = 0;
-    for (uint32_t q = first_p; ; ++q) {
-      if (nodes[q].c > prev_tile && (!p || nodes[q].c < nodes[p].c)) p = q;
+    for (uint32_t q = list->p; ; ++q) {
+      if (nodes[q].c > list->prev_tile && (!p || nodes[q].c < nodes[p].c)) p = q;
       if (nodes[q].e) break;
     }
-    if (!p) break;
-    prev_tile = nodes[p].c;
+    if (!p) {
+      --lists.len;
+      continue;
+    }
+    list->prev_tile = nodes[p].c;
     const char *label = tileset[nodes[p].c].label;
     if (!nodes[p].c) label = zero_label;
     size_t label_len = strlen(label);
-    size_t len = orig_len + label_len;
+    size_t len = word->len + label_len;
     vecChar_ensure_cap(word, len);
-    memcpy(word->ptr + orig_len, label, label_len);
+    memcpy(word->ptr + word->len, label, label_len);
     word->len = len;
     if (nodes[p].d) printf("%.*s\n", (int)len, word->ptr);
-    if (nodes[p].p) XWG_DUMP(nodes, word, nodes[p].p, tileset, zero_label);
+    if (nodes[p].p) vecDumpList_push(&lists, &(DumpList){ .p = nodes[p].p, .prev_tile = -1, .word_len = len });
   }
-  word->len = orig_len;
+  vecDumpList_free(&lists);
 }
 
 // whether the list at p, or one under it, holds tile 0; each list once
 static bool XWG_HOLDS_TILE_0(XWG_NODE_T *nodes, uint32_t p, bool seen[static 1]) {
-  if (seen[p]) return false;
-  seen[p] = true;
-  for (; ; ++p) {
-    if (!nodes[p].c) return true;
-    if (nodes[p].p && XWG_HOLDS_TILE_0(nodes, nodes[p].p, seen)) return true;
-    if (nodes[p].e) return false;
+  VecU32 lists = vecU32_new(); // still to look in
+  vecU32_push(&lists, &p);
+  bool holds = false;
+  while (lists.len && !holds) {
+    p = lists.ptr[--lists.len];
+    if (seen[p]) continue;
+    seen[p] = true;
+    for (; ; ++p) {
+      if (!nodes[p].c) holds = true;
+      uint32_t arc = nodes[p].p;
+      if (arc && !seen[arc]) vecU32_push(&lists, &arc);
+      if (nodes[p].e) break;
+    }
   }
+  vecU32_free(&lists);
+  return holds;
 }
 
 bool XWG_DO_LANG(const char *in, Tile tileset[static 1], size_t tileset_len, ptrdiff_t root, bool blanks) {
