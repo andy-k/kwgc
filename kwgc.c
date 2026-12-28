@@ -190,6 +190,14 @@ static inline void wordlist_free(Wordlist self[static 1]) {
   vecOfsLen_free(&self->tiles_slices);
 }
 
+// whether an OfsLen can say where a word is, in the words' bytes and in
+// other_len more
+static bool offsets_fit(Wordlist self[static 1], uint64_t other_len) {
+  if (self->tiles_bytes.len <= UINT32_MAX && other_len <= UINT32_MAX && self->tiles_slices.len < UINT32_MAX) return true;
+  fputs("the words have too many tiles in all\n", stderr);
+  return false;
+}
+
 #define WORD_KEY_LEN ((uint32_t)sizeof(uint64_t))
 
 // a word's first tiles, big-endian, 0 past its last: keys in this order
@@ -1011,6 +1019,17 @@ static void kwgc_reorder_states(KwgcStateMaker state_maker[static 1], bool is_ga
   *state_maker = new_state_maker;
 }
 
+// at most this many bytes hold the gaddag's words: CARE is ERAC, RAC@, AC@,
+// C@, each past the first with a node's index after it.
+static uint64_t gaddag_len(Wordlist self[static 1]) {
+  uint64_t len = 0;
+  for (size_t i = 0; i < self->tiles_slices.len; ++i) {
+    uint64_t n = self->tiles_slices.ptr[i].len;
+    len += n + n * (n - 1) / 2 + (n - 1) * (1 + sizeof(uint32_t));
+  }
+  return len;
+}
+
 typedef void (*WriteNodeFn)(uint8_t *, uint32_t, bool, bool, uint8_t);
 
 static inline void kwgc_write_node(uint8_t *pout, uint32_t defragged_arc_index, bool is_end, bool accepts, uint8_t tile) {
@@ -1353,8 +1372,10 @@ bool do_kwg(const char *in, const char *out, ParsedTile tileset_parse(uint8_t *)
     }
   }
   defer_free_file_content = false; free(file_content);
+  if (!offsets_fit(&wl, 0)) goto errored;
   wordlist_sort(&wl);
   wordlist_dedup(&wl);
+  if (is_gaddag && !offsets_fit(&wl, gaddag_len(&wl))) goto errored;
   VecU32 ret = vecU32_new(); defer_free_ret = true;
   xwgc_build(&ret, &wl, is_gaddag, build_layout, reordered, is_kbwg ? kbwgc_write_node : kwgc_write_node, is_kbwg ? 0x1000000 : 0x400000);
   if (!ret.len) goto errored;
@@ -1524,6 +1545,7 @@ bool do_klv(const char *in, const char *out_path, ParsedTile tileset_parse(uint8
     vecOfsLen_push(&wl.tiles_slices, &cur_ofs_len);
   }
   defer_free_file_content = false; free(file_content);
+  if (!offsets_fit(&wl, 0)) goto errored;
   wordlist_sort(&wl);
   for (size_t r = 1; r < wl.tiles_slices.len; ++r) {
     if (eql_tiles_slices(&wl.tiles_slices.ptr[r], &wl.tiles_slices.ptr[r - 1])) {
