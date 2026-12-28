@@ -1,7 +1,7 @@
 // Copyright (C) 2020-2026 Andy Kurnia.
 
 static inline void *not_null_or_die(void *ptr) {
-  if (!ptr) { perror("not_null_or_die"); abort(); }
+  if (!ptr) { perror("no memory"); exit(1); }
   return ptr;
 }
 
