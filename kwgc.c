@@ -2208,6 +2208,10 @@ int main(int argc, char **argv) {
     usage(stderr);
     return 2;
   }
+  if (fflush(stdout) || ferror(stdout)) {
+    perror("the output is not whole");
+    return 1;
+  }
   if (!ok) return 1;
   struct timeval tv_end = now();
   FILE *time_stream = time_goes_to_stderr ? stderr : stdout;
