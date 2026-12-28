@@ -457,15 +457,22 @@ typedef struct {
   VecKwgcOpenList open; // the lists begun, however long the words
 } KwgcStatesDefragger;
 
-// the next arc of the innermost list begun, or 0 once it has no more
-static inline uint32_t kwgc_states_defragger_next_arc(KwgcStatesDefragger self[static 1]) {
+// the head of the next list, not yet placed, that an arc of the innermost list
+// begun leads to, or 0 once there is none
+static inline uint32_t kwgc_states_defragger_next_list(KwgcStatesDefragger self[static 1]) {
   KwgcOpenList *list = &self->open.ptr[self->open.len - 1];
-  while (list->at) {
-    KwgcState *state = &self->states[list->at];
-    list->at = state->next_index;
-    if (state->arc_index) return state->arc_index;
+  uint32_t at = list->at, next = 0;
+  while (at && !next) {
+    KwgcState *state = &self->states[at];
+    at = state->next_index;
+    uint32_t arc = state->arc_index;
+    if (arc) {
+      arc = self->head_indexes[arc];
+      if (!self->destination[arc]) next = arc;
+    }
   }
-  return 0;
+  list->at = at;
+  return next;
 }
 
 // the innermost list ends, its nodes at place on
@@ -483,14 +490,13 @@ static inline void kwgc_states_defragger_close(KwgcStatesDefragger self[static 1
 }
 
 void kwgc_states_defragger_defrag_legacy(KwgcStatesDefragger self[static 1], uint32_t p) {
+  p = self->head_indexes[p];
+  if (self->destination[p]) return;
   do {
-    p = self->head_indexes[p];
-    if (!self->destination[p]) {
-      // temp value to break self-cycles.
-      self->destination[p] = (uint32_t)~0;
-      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = 0 });
-    }
-    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) {
+    // temp value to break self-cycles.
+    self->destination[p] = (uint32_t)~0;
+    vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = 0 });
+    while (self->open.len && !(p = kwgc_states_defragger_next_list(self))) {
       // Always += num even if some nodes are necessarily duplicated due to sharing by different prev_nodes.
       uint32_t num = self->to_end_lens[self->open.ptr[self->open.len - 1].head];
       kwgc_states_defragger_close(self, self->num_written);
@@ -500,28 +506,37 @@ void kwgc_states_defragger_defrag_legacy(KwgcStatesDefragger self[static 1], uin
 }
 
 void kwgc_states_defragger_defrag_magpie(KwgcStatesDefragger self[static 1], uint32_t p) {
+  if (self->destination[p]) return;
   do {
-    if (!self->destination[p]) {
-      self->destination[p] = self->num_written;
-      // non-legacy mode reserves the space first.
-      self->num_written += self->to_end_lens[p];
-      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = 0 });
+    self->destination[p] = self->num_written;
+    // non-legacy mode reserves the space first.
+    self->num_written += self->to_end_lens[p];
+    uint32_t at = p;
+    p = 0;
+    while (true) {
+      while (at && !p) {
+        KwgcState *state = &self->states[at];
+        at = state->next_index;
+        if (state->arc_index && !self->destination[state->arc_index]) p = state->arc_index;
+      }
+      if (p || !self->open.len) break;
+      at = self->open.ptr[--self->open.len].at;
     }
-    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) --self->open.len;
-  } while (self->open.len);
+    // the rest of the list waits until the one it leads to is done
+    if (at) vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = 0, .at = at, .place = 0 });
+  } while (p);
 }
 
 void kwgc_states_defragger_defrag_magpie_merged(KwgcStatesDefragger self[static 1], uint32_t p) {
+  p = self->head_indexes[p];
+  if (self->destination[p]) return;
   do {
-    p = self->head_indexes[p];
-    if (!self->destination[p]) {
-      // temp value to break self-cycles.
-      self->destination[p] = (uint32_t)~0;
-      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = self->num_written });
-      // non-legacy mode reserves the space first.
-      self->num_written += self->to_end_lens[p];
-    }
-    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) {
+    // temp value to break self-cycles.
+    self->destination[p] = (uint32_t)~0;
+    vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = self->num_written });
+    // non-legacy mode reserves the space first.
+    self->num_written += self->to_end_lens[p];
+    while (self->open.len && !(p = kwgc_states_defragger_next_list(self))) {
       kwgc_states_defragger_close(self, self->open.ptr[self->open.len - 1].place);
     }
   } while (self->open.len);
@@ -590,16 +605,15 @@ static inline uint32_t kwgc_states_defragger_page(KwgcStatesDefraggerExperimenta
 }
 
 static inline void kwgc_states_defragger_defrag_cache_friendly(KwgcStatesDefragger self[static 1], KwgcStatesDefraggerExperimentalParams params[static 1], uint32_t p) {
+  p = self->head_indexes[p];
+  if (self->destination[p]) return;
   do {
-    p = self->head_indexes[p];
-    if (!self->destination[p]) {
-      // temp value to break self-cycles.
-      self->destination[p] = (uint32_t)~0;
-      // non-legacy mode reserves the space first.
-      uint32_t place = kwgc_states_defragger_page(params, self->to_end_lens[p]);
-      vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = place });
-    }
-    while (self->open.len && !(p = kwgc_states_defragger_next_arc(self))) {
+    // temp value to break self-cycles.
+    self->destination[p] = (uint32_t)~0;
+    // non-legacy mode reserves the space first.
+    uint32_t place = kwgc_states_defragger_page(params, self->to_end_lens[p]);
+    vecKwgcOpenList_push(&self->open, &(KwgcOpenList){ .head = p, .at = p, .place = place });
+    while (self->open.len && !(p = kwgc_states_defragger_next_list(self))) {
       kwgc_states_defragger_close(self, self->open.ptr[self->open.len - 1].place);
     }
   } while (self->open.len);
@@ -1021,8 +1035,11 @@ static void kwgc_reorder_states(KwgcStateMaker state_maker[static 1], bool is_ga
 
 // at most this many bytes hold the gaddag's words: CARE is ERAC, RAC@, AC@,
 // C@, each past the first with a node's index after it.
-static uint64_t gaddag_len(Wordlist self[static 1]) {
-  uint64_t len = 0;
+static uint64_t gaddag_len(Wordlist self[static 1], uint32_t longest) {
+  // each word taken as the longest: no word is read where that fits
+  uint64_t len = (uint64_t)self->tiles_bytes.len * (longest / 2 + 2 + sizeof(uint32_t));
+  if (len <= UINT32_MAX) return len;
+  len = 0;
   for (size_t i = 0; i < self->tiles_slices.len; ++i) {
     uint64_t n = self->tiles_slices.ptr[i].len;
     len += n + n * (n - 1) / 2 + (n - 1) * (1 + sizeof(uint32_t));
@@ -1347,6 +1364,7 @@ bool do_kwg(const char *in, const char *out, ParsedTile tileset_parse(uint8_t *)
   if (!is_utf8(file_content, file_size)) { fprintf(stderr, "%s: not UTF-8\n", in); goto errored; }
   file_content[file_size++] = '\n'; // sentinel
   OfsLen cur_ofs_len = { .ofs = 0, .len = 0 };
+  uint32_t longest = 0; // a word's most tiles
   Wordlist wl = wordlist_new(); defer_free_wl = true;
   for (size_t i = 0; i < file_size; ) {
     ParsedTile parsed_tile = tileset_parse(file_content + i);
@@ -1363,6 +1381,7 @@ bool do_kwg(const char *in, const char *out, ParsedTile tileset_parse(uint8_t *)
       if (cur_ofs_len.len > 0) {
         if (alphagrams) sort_tiles(wl.tiles_bytes.ptr + cur_ofs_len.ofs, cur_ofs_len.len);
         vecOfsLen_push(&wl.tiles_slices, &cur_ofs_len);
+        if (cur_ofs_len.len > longest) longest = cur_ofs_len.len;
         cur_ofs_len.ofs += cur_ofs_len.len;
         cur_ofs_len.len = 0;
       }
@@ -1375,7 +1394,7 @@ bool do_kwg(const char *in, const char *out, ParsedTile tileset_parse(uint8_t *)
   if (!offsets_fit(&wl, 0)) goto errored;
   wordlist_sort(&wl);
   wordlist_dedup(&wl);
-  if (is_gaddag && !offsets_fit(&wl, gaddag_len(&wl))) goto errored;
+  if (is_gaddag && !offsets_fit(&wl, gaddag_len(&wl, longest))) goto errored;
   VecU32 ret = vecU32_new(); defer_free_ret = true;
   xwgc_build(&ret, &wl, is_gaddag, build_layout, reordered, is_kbwg ? kbwgc_write_node : kwgc_write_node, is_kbwg ? 0x1000000 : 0x400000);
   if (!ret.len) goto errored;
