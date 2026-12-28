@@ -1530,6 +1530,20 @@ cleanup:
   return !errored;
 }
 
+// a list of nodes a dump is inside: its first node, or the next for a klv,
+// the last tile taken from it, and the length of the word before it
+typedef struct {
+  uint32_t p;
+  int prev_tile;
+  size_t word_len;
+} DumpList;
+
+#define VEC_ELT_NAME DumpList
+#define VEC_ELT_T DumpList
+#include "generic_vec.c"
+#undef VEC_ELT_T
+#undef VEC_ELT_NAME
+
 typedef struct { uint32_t p : 22; bool e : 1, d : 1; uint8_t c : 8; } KwgNode; // compiler-specific UB.
 
 #define XWG_NODE_T KwgNode
@@ -1546,13 +1560,22 @@ typedef struct { uint8_t c : 6; bool e : 1, d : 1; uint32_t p : 24; } KbwgNode; 
 #undef XWG_NAME
 #undef XWG_NODE_T
 
-void dump_klv2(KwgNode *kwg, VecChar *word, uint32_t p, Tile tileset[static 1], float **klv_ptr) {
-  size_t orig_len = word->len;
-  for (; p > 0; ++p) {
+void dump_klv2(KwgNode *kwg, VecChar *word, uint32_t root_p, Tile tileset[static 1], float **klv_ptr) {
+  VecDumpList lists = vecDumpList_new(); // those the word is inside
+  vecDumpList_push(&lists, &(DumpList){ .p = root_p, .prev_tile = -1, .word_len = word->len });
+  while (lists.len) {
+    DumpList *list = &lists.ptr[lists.len - 1];
+    word->len = list->word_len;
+    uint32_t p = list->p;
+    if (!p) {
+      --lists.len;
+      continue;
+    }
+    list->p = kwg[p].e ? 0 : p + 1;
     size_t label_len = strlen(tileset[kwg[p].c].label);
-    size_t len = orig_len + label_len;
+    size_t len = word->len + label_len;
     vecChar_ensure_cap(word, len);
-    memcpy(word->ptr + orig_len, tileset[kwg[p].c].label, label_len);
+    memcpy(word->ptr + word->len, tileset[kwg[p].c].label, label_len);
     word->len = len;
     if (kwg[p].d) {
       // find the required precision between 1 and 16.
@@ -1568,10 +1591,9 @@ void dump_klv2(KwgNode *kwg, VecChar *word, uint32_t p, Tile tileset[static 1], 
           precision_le(14, precision_le(13, 13, 14), precision_le(15, 15, 16))));
       printf("%.*s,%.*f\n", (int)len, word->ptr, precision, *(*klv_ptr)++);
     }
-    if (kwg[p].p) dump_klv2(kwg, word, kwg[p].p, tileset, klv_ptr);
-    if (kwg[p].e) break;
+    if (kwg[p].p) vecDumpList_push(&lists, &(DumpList){ .p = kwg[p].p, .prev_tile = -1, .word_len = len });
   }
-  word->len = orig_len;
+  vecDumpList_free(&lists);
 }
 
 bool do_read_klv(const char *in, Tile tileset[static 1], size_t tileset_len) {

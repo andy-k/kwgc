@@ -10,30 +10,43 @@
 #define XWG_COUNT_WORDS_AT GENERIC_CONCAT(count_words_at_, XWG_NAME)
 #define XWG_CHECK GENERIC_CONCAT(check_, XWG_NAME)
 
-// the words from p, as wolges counts them (kwg.rs count_words_at): each node
-// once, and a node met again while it is being counted is a loop
-static bool XWG_COUNT_WORDS_AT(XWG_NODE_T *nodes, uint32_t word_counts[static 1], size_t num_nodes, size_t p, uint32_t count[static 1]) {
-  if (p >= num_nodes) {
-    *count = 0;
-    return true;
-  }
-  if (word_counts[p] == (uint32_t)~0) {
-    fprintf(stderr, "the word graph loops back to node %zu\n", p);
-    return false;
-  }
-  if (!word_counts[p]) {
-    word_counts[p] = (uint32_t)~0; // being counted
-    uint32_t arc_count = 0, next_count = 0;
-    if (nodes[p].p && !XWG_COUNT_WORDS_AT(nodes, word_counts, num_nodes, nodes[p].p, &arc_count)) return false;
-    if (!nodes[p].e && !XWG_COUNT_WORDS_AT(nodes, word_counts, num_nodes, p + 1, &next_count)) return false;
-    uint64_t sum = (uint64_t)nodes[p].d + arc_count + next_count;
-    if (sum >= (uint32_t)~0) {
+// the words from p, as wolges counts them (kwg.rs count_words): each node
+// once, and a node met again while it is being counted is a loop. the nodes
+// begun wait in begun, however long the words
+#define XWG_COUNTING ((uint32_t)~0)
+#define XWG_NO_WORDS ((uint32_t)~1)
+static bool XWG_COUNT_WORDS_AT(XWG_NODE_T *nodes, uint32_t word_counts[static 1], VecU32 begun[static 1], uint32_t p) {
+  if (word_counts[p]) return true;
+  word_counts[p] = XWG_COUNTING;
+  vecU32_push(begun, &p);
+  while (begun->len) {
+    p = begun->ptr[begun->len - 1];
+    uint32_t below[2] = { nodes[p].p, nodes[p].e ? 0 : p + 1 };
+    uint64_t sum = nodes[p].d;
+    bool waits = false;
+    for (int i = 0; i < 2 && !waits; ++i) {
+      uint32_t q = below[i];
+      if (!q) continue;
+      if (word_counts[q] == XWG_COUNTING) {
+        fprintf(stderr, "the word graph loops back to node %u\n", q);
+        return false;
+      }
+      if (!word_counts[q]) {
+        word_counts[q] = XWG_COUNTING;
+        vecU32_push(begun, &q);
+        waits = true;
+      } else if (word_counts[q] != XWG_NO_WORDS) {
+        sum += word_counts[q];
+      }
+    }
+    if (waits) continue;
+    if (sum >= XWG_NO_WORDS) {
       fputs("the word graph holds too many words to count\n", stderr);
       return false;
     }
-    word_counts[p] = (uint32_t)sum;
+    word_counts[p] = sum ? (uint32_t)sum : XWG_NO_WORDS;
+    --begun->len;
   }
-  *count = word_counts[p];
   return true;
 }
 
@@ -62,9 +75,11 @@ static bool XWG_CHECK(XWG_NODE_T *nodes, size_t file_size, uint32_t **counts) {
   uint32_t *word_counts = malloc_or_die(num_nodes * sizeof(uint32_t));
   memset(word_counts, 0, num_nodes * sizeof(uint32_t));
   bool ok = true;
-  for (size_t p = num_nodes; ok && p-- > 0; ) {
-    uint32_t count;
-    ok = XWG_COUNT_WORDS_AT(nodes, word_counts, num_nodes, p, &count);
+  VecU32 begun = vecU32_new();
+  for (size_t p = num_nodes; ok && p-- > 0; ) ok = XWG_COUNT_WORDS_AT(nodes, word_counts, &begun, (uint32_t)p);
+  vecU32_free(&begun);
+  for (size_t p = 0; p < num_nodes; ++p) {
+    if (word_counts[p] == XWG_NO_WORDS) word_counts[p] = 0;
   }
   if (ok && counts) {
     *counts = word_counts;
@@ -74,5 +89,7 @@ static bool XWG_CHECK(XWG_NODE_T *nodes, size_t file_size, uint32_t **counts) {
   return ok;
 }
 
+#undef XWG_NO_WORDS
+#undef XWG_COUNTING
 #undef XWG_CHECK
 #undef XWG_COUNT_WORDS_AT

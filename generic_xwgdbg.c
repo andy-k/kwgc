@@ -15,20 +15,36 @@
 #undef VEC_ELT_T
 #undef VEC_ELT_NAME
 
+#define VEC_ELT_NAME U32
+#define VEC_ELT_T uint32_t
+#include "generic_vec.c"
+#undef VEC_ELT_T
+#undef VEC_ELT_NAME
+
 #define XWG_NODE_T XWGDBG_NODE_T
 #define XWG_NAME dbg
 #include "generic_xwg_check.c"
 #undef XWG_NAME
 #undef XWG_NODE_T
 
-static void dump(XWGDBG_NODE_T *nodes, VecByte *buf, size_t l, uint32_t p) {
-  for (; p > 0; ++p) {
+static void dump(XWGDBG_NODE_T *nodes, VecByte *buf, uint32_t p) {
+  VecU32 nexts = vecU32_new(); // by length of the word, the next node to take
+  vecU32_push(&nexts, &p);
+  while (nexts.len) {
+    size_t l = nexts.len - 1;
+    p = nexts.ptr[l];
+    if (!p) {
+      --nexts.len;
+      continue;
+    }
+    nexts.ptr[l] = nodes[p].e ? 0 : p + 1;
     vecByte_ensure_cap(buf, l + 1);
     buf->ptr[l] = nodes[p].c | 0x40; // english only.
     if (nodes[p].d) printf("%.*s\n", (int)(l + 1), (char *)buf->ptr);
-    if (nodes[p].p) dump(nodes, buf, l + 1, nodes[p].p);
-    if (nodes[p].e) break;
+    uint32_t arc = nodes[p].p;
+    if (arc) vecU32_push(&nexts, &arc);
   }
+  vecU32_free(&nexts);
 }
 
 int main(int argc, char **argv) {
@@ -48,7 +64,7 @@ int main(int argc, char **argv) {
   defer_fclose = false; if (fclose(f)) { perror("fclose"); goto errored; }
   if (!check_dbg(nodes, file_size, NULL)) goto errored;
   VecByte buf = vecByte_new();
-  dump(nodes, &buf, 0, nodes[dawgroot].p);
+  dump(nodes, &buf, nodes[dawgroot].p);
   vecByte_free(&buf);
   goto cleanup;
 errored: errored = true;
